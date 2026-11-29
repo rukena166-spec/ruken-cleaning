@@ -69,7 +69,9 @@ def find_asset(stem: str):
     if not folder.exists():
         return None
     for p in sorted(folder.iterdir()):
-        if p.is_file() and p.stem.lower() == stem and p.suffix.lower().lstrip(".") in MIME:
+        name = p.name.lower()
+        # يقبل logo.png و LOGO.PNG وكذلك الأسماء ذات الامتداد المكرر مثل logo.png.png
+        if p.is_file() and name.startswith(stem + ".") and p.suffix.lower().lstrip(".") in MIME:
             return p
     return None
 
