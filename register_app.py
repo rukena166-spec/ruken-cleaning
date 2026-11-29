@@ -1,13 +1,14 @@
 """تطبيق التسجيل العام (الرابط الذي تنشره الشركة للزبائن)."""
-import base64
 import html
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote
 
 import streamlit as st
+from PIL import Image, ImageOps
 from common import add_request, RTL_CSS
 
 # ================= إعدادات الشركة (عدّلها هنا) =================
@@ -41,13 +42,12 @@ BRAND_CSS = """<style>
 .stApp p, .stApp label, .stApp h2, .stApp h3, .stApp input, .stApp textarea, .stApp button, .stApp li { font-family: 'Cairo', sans-serif; }
 #MainMenu, footer { visibility: hidden; }
 .block-container { max-width: 760px; padding-top: 1.2rem; }
-.brand-header { display: flex; align-items: center; gap: 14px; background: var(--navy); color: #fff; padding: 14px 18px; border-radius: 16px 16px 0 0; border-bottom: 5px solid var(--gold); }
-.brand-header img { height: 58px; background: #fff; border-radius: 10px; padding: 4px; }
+.brand-header { display: flex; align-items: center; gap: 14px; background: var(--navy); color: #fff; padding: 14px 18px; border-radius: 16px; border-bottom: 5px solid var(--gold); }
+.st-key-logo-box { display: flex; justify-content: center; margin-bottom: 0.5rem; }
+.st-key-hero-box img { border-radius: 14px; max-height: 260px; object-fit: cover; }
 .brand-header .sun { font-size: 40px; }
 .brand-header .title { color: #fff; font-size: 1.2rem; font-weight: 700; line-height: 1.5; font-family: 'Cairo', sans-serif; }
 .brand-header p { color: var(--gold); margin: 0; font-size: 0.9rem; }
-.hero { border-radius: 0 0 16px 16px; overflow: hidden; margin-bottom: 1rem; }
-.hero img { width: 100%; display: block; max-height: 260px; object-fit: cover; }
 .perks { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 1rem; }
 .perk { flex: 1 1 160px; background: #fff; border: 1px solid #dbe6ec; border-top: 4px solid var(--gold); border-radius: 12px; padding: 10px 12px; font-size: 0.88rem; color: #1A2B34; font-family: 'Cairo', sans-serif; }
 .perk b { color: var(--navy); display: block; margin-bottom: 2px; }
@@ -64,18 +64,31 @@ MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
 
 
 def find_asset(stem: str):
-    for ext in MIME:
-        p = BASE / "assets" / f"{stem}.{ext}"
-        if p.exists():
+    """يبحث في مجلد assets دون الاهتمام بحالة الأحرف (logo.PNG = logo.png)."""
+    folder = BASE / "assets"
+    if not folder.exists():
+        return None
+    for p in sorted(folder.iterdir()):
+        if p.is_file() and p.stem.lower() == stem and p.suffix.lower().lstrip(".") in MIME:
             return p
     return None
 
 
 @st.cache_data
-def data_uri(path_str: str) -> str:
+def load_image(path_str: str, max_w: int, as_png: bool):
+    """يصغّر الصورة تلقائياً ويعيدها جاهزة للعرض عبر st.image."""
     p = Path(path_str)
-    mime = MIME[p.suffix.lstrip(".").lower()]
-    return f"data:{mime};base64," + base64.b64encode(p.read_bytes()).decode()
+    if p.suffix.lower() == ".svg":
+        return p.read_text(encoding="utf-8")
+    img = ImageOps.exif_transpose(Image.open(p))
+    if img.width > max_w:
+        img = img.resize((max_w, int(img.height * max_w / img.width)))
+    buf = BytesIO()
+    if as_png:
+        img.convert("RGBA").save(buf, "PNG", optimize=True)
+    else:
+        img.convert("RGB").save(buf, "JPEG", quality=82, optimize=True)
+    return buf.getvalue()
 
 
 def normalize_phone(raw: str) -> str:
@@ -88,17 +101,18 @@ def normalize_phone(raw: str) -> str:
 
 def render_header():
     logo = find_asset("logo")
-    logo_html = (f'<img src="{data_uri(str(logo))}" alt="شعار الشركة">'
-                 if logo else '<span class="sun">☀️</span>')
     hero = find_asset("cleaning")
-    hero_src = (data_uri(str(hero)) if hero else
-                "data:image/svg+xml;base64," + base64.b64encode(FALLBACK_SVG.encode()).decode())
+    if logo:
+        with st.container(key="logo-box"):
+            st.image(load_image(str(logo), 400, True), width=130)
+    icon = "" if logo else '<span class="sun">☀️</span>'
     st.markdown(
-        '<div class="brand-header">' + logo_html +
-        '<div><div class="title">' + COMPANY_NAME + '</div><p>' + TAGLINE + '</p></div></div>'
-        '<div class="hero"><img src="' + hero_src + '" alt="تنظيف الألواح الشمسية"></div>',
+        '<div class="brand-header">' + icon +
+        '<div><div class="title">' + COMPANY_NAME + '</div><p>' + TAGLINE + '</p></div></div>',
         unsafe_allow_html=True,
     )
+    with st.container(key="hero-box"):
+        st.image(load_image(str(hero), 1200, False) if hero else FALLBACK_SVG, width="stretch")
 
 
 def render_footer():
@@ -135,6 +149,11 @@ def render_done(info: dict):
 st.set_page_config(page_title=f"{COMPANY_NAME} | تنظيف الألواح الشمسية", page_icon="☀️")
 st.markdown(RTL_CSS + BRAND_CSS, unsafe_allow_html=True)
 render_header()
+
+if st.query_params.get("debug") == "1":   # افتح الرابط مع ?debug=1 لتشخيص الصور
+    _folder = BASE / "assets"
+    st.caption("assets: " + (", ".join(f"{p.name} ({p.stat().st_size // 1024}KB)" for p in sorted(_folder.iterdir()))
+                              if _folder.exists() else "المجلد assets غير موجود"))
 
 if st.session_state.get("done"):
     render_done(st.session_state["done"])
