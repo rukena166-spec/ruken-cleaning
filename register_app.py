@@ -1,7 +1,7 @@
 """تطبيق التسجيل العام (الرابط الذي تنشره الشركة للزبائن)."""
+import base64
 import html
 import re
-import uuid
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import streamlit as st
 from PIL import Image, ImageOps
-from common import add_request, RTL_CSS
+from common import add_request, ApiError, RTL_CSS
 
 # ================= إعدادات الشركة (عدّلها هنا) =================
 COMPANY_NAME = "شركة ركن التعمير للطاقة الشمسية"
@@ -23,10 +23,11 @@ CONTACT_PHONES = ["07754000083", "07700307115"]
 WHATSAPP_NUMBER = "9647754000083"
 BRANCHES = [
     "الموصل / حي الشفاء / تقاطع المستشفى / مجاور محطة تعبئة ابن الاثير",
+    "الموصل / تقاطع الجسر الرابع / عمارة الياقوت والمرجان",
 ]
-RESPONSE_TIME = "خلال فترة قصسرة"   # عدّله بما تستطيع الشركة الالتزام به
+RESPONSE_TIME = "خلال فترة قصيرة"   # عدّله بما تستطيع الشركة الالتزام به
 
-OFFERS = ["بدون عرض", "عرض التنظيف قبل الصيف"]  # عدّل العروض هنا
+OFFERS = ["بدون عرض", "خصم التسجيل المبكر", "عرض التنظيف قبل الصيف"]  # عدّل العروض هنا
 SYSTEM_TYPES = ["منزلية", "تجارية", "زراعية", "صناعية / مشروع"]
 PERIODS = ["صباحاً", "ظهراً", "مساءً"]
 IQ_TZ = timezone(timedelta(hours=3))
@@ -101,6 +102,17 @@ def normalize_phone(raw: str) -> str:
     return digits
 
 
+def prepare_photo(file) -> str:
+    """يصغّر صورة الزبون ويحوّلها إلى JPEG (نص base64) قبل إرسالها."""
+    if file.size > 10 * 1024 * 1024:
+        raise ValueError("too large")
+    img = ImageOps.exif_transpose(Image.open(file))
+    img.thumbnail((1000, 1000))
+    buf = BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=75, optimize=True)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
 def render_header():
     logo = find_asset("logo")
     hero = find_asset("cleaning")
@@ -135,12 +147,17 @@ def render_done(info: dict):
         '<div class="ok-card"><h2>✅ تم استلام طلبك بنجاح</h2>'
         f'<p>شكراً لك <b>{name}</b>، سجّلنا طلب تنظيف الألواح الشمسية الخاص بك.</p>'
         f'<p>رقم طلبك: <span class="req-id">{info["id"]}</span></p>'
+        + (f'<p>🗓️ الرقم صالح حتى: <b>{html.escape(info["expires"])}</b>، وهو مرتبط باسمك ورقم هاتفك. '
+           'لا يمكن تقديم طلب جديد بالرقم نفسه قبل انتهاء الصلاحية، وبعدها تستطيع التسجيل من جديد.</p>'
+           if info.get("expires") else "") +
         f'<p>🕒 الوقت المفضّل: <b>{html.escape(info["when"])}</b></p>'
         + offer_line +
         f'<p>سيتواصل معك فريقنا <b>{RESPONSE_TIME}</b> لتأكيد الموعد النهائي، يرجى إبقاء هاتفك متاحاً.</p>'
         '<p>احتفظ برقم الطلب، أو التقط صورة لهذه الصفحة.</p></div>',
         unsafe_allow_html=True,
     )
+    if info.get("photo_failed"):
+        st.warning("تم حفظ طلبك، لكن تعذّر رفع الصورة. سيطلبها منك فريقنا عند التواصل.")
     msg = f"مرحباً، قدمت طلب تنظيف ألواح شمسية رقم {info['id']} باسم {info['name']}."
     st.link_button("💬 تواصل معنا عبر واتساب", f"https://wa.me/{WHATSAPP_NUMBER}?text={quote(msg)}")
     if st.button("➕ تقديم طلب جديد"):
@@ -178,8 +195,9 @@ with st.form("register"):
     address = st.text_input("العنوان (المحافظة / المنطقة / أقرب نقطة دالة) *")
     map_link = st.text_input("رابط الموقع على خرائط جوجل (اختياري)")
     system_type = st.selectbox("نوع المنظومة", SYSTEM_TYPES)
-    size_kw = st.number_input("حجم المنظومة (كيلوواط)", min_value=0.0, step=0.5)
     panels = st.number_input("عدد الألواح *", min_value=0, step=1)
+    photo = st.file_uploader("صورة المنظومة (اختياري)", type=["jpg", "jpeg", "png"],
+                             help="التقط صورة للألواح ليقدّر فريقنا حالتها مسبقاً")
     last_clean = st.selectbox(
         "متى كان آخر تنظيف؟", ["لم تُنظف سابقاً", "أقل من 3 أشهر", "3 - 6 أشهر", "أكثر من 6 أشهر"]
     )
@@ -204,26 +222,42 @@ if submitted:
         errors.append("يرجى إدخال عدد الألواح.")
     if not agree:
         errors.append("يرجى الموافقة على استخدام البيانات.")
+    photo_b64 = None
+    if photo is not None:
+        try:
+            photo_b64 = prepare_photo(photo)
+        except Exception:
+            errors.append("تعذّر قراءة الصورة، تأكد أنها JPG أو PNG وبحجم أقل من 10 ميغابايت، أو أرسل الطلب بدونها.")
 
     if errors:
         for e in errors:
             st.error(e)
     else:
-        req_id = uuid.uuid4().hex[:8].upper()
         when = f"{pref_date} - {pref_period}"
         row = [
-            req_id, datetime.now(IQ_TZ).strftime("%Y-%m-%d %H:%M"),
+            "", "",   # الرقم التسلسلي والتاريخ يحددهما النظام تلقائياً
             name.strip(), phone_n, address.strip(), map_link.strip(),
-            system_type, size_kw, int(panels), last_clean,
+            system_type, "", int(panels), last_clean,
             when, offer, notes.strip(),
             "جديد", "", "",
         ]
         try:
-            add_request(row)
+            res = add_request(row, photo_b64)
             st.session_state["done"] = {
-                "id": req_id, "name": name.strip(), "when": when, "offer": offer,
+                "id": res["serial"], "expires": res.get("expires", ""),
+                "name": name.strip(), "when": when, "offer": offer,
+                "photo_failed": bool(photo_b64) and not res.get("image_ok", True),
             }
             st.rerun()
+        except ApiError as e:
+            if e.code == "duplicate":
+                st.warning(
+                    f"لديك طلب قائم برقم {e.data.get('serial')} صالح حتى {e.data.get('expires')}. "
+                    "لا يمكن تقديم طلب جديد قبل انتهاء صلاحيته. للاستفسار أو الإلغاء تواصل معنا: "
+                    + " / ".join(CONTACT_PHONES)
+                )
+            else:
+                st.error("حدث خطأ أثناء الإرسال، يرجى المحاولة لاحقاً أو التواصل معنا هاتفياً.")
         except Exception:
             st.error("حدث خطأ أثناء الإرسال، يرجى المحاولة لاحقاً أو التواصل معنا هاتفياً.")
 
