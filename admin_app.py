@@ -1,9 +1,10 @@
 """لوحة الإداري (تطبيق منفصل بكلمة مرور)."""
 import hmac
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import streamlit as st
-from common import list_requests, update_request, HEADERS, STATUSES, RTL_CSS
+from common import list_requests, update_request, get_image, HEADERS, STATUSES, RTL_CSS
 
 st.set_page_config(page_title="لوحة طلبات التنظيف", page_icon="🛠️", layout="wide")
 st.markdown(RTL_CSS, unsafe_allow_html=True)
@@ -36,6 +37,28 @@ if st.button("🔄 تحديث البيانات"):
 df = pd.DataFrame(list_requests(), columns=HEADERS)
 df = df.iloc[::-1].reset_index(drop=True)  # الأحدث أولاً
 
+_today = datetime.now(timezone(timedelta(hours=3))).strftime("%Y-%m-%d")
+
+
+def number_state(row) -> str:
+    if not row["صالح حتى"]:
+        return "—"
+    if row["الحالة"] in ("ملغي", "تم التنفيذ"):
+        return "مغلق"
+    return "ساري" if row["صالح حتى"] >= _today else "منتهي"
+
+
+df["حالة الرقم"] = df.apply(number_state, axis=1)
+
+
+@st.cache_data(ttl=600)
+def load_photo(req_id: str):
+    return get_image(req_id)
+
+
+def has_photo(x) -> bool:
+    return len(str(x)) >= 20
+
 # ---- مؤشرات ----
 panels_total = pd.to_numeric(df["عدد الألواح"], errors="coerce").fillna(0).sum()
 m1, m2, m3, m4, m5 = st.columns(5)
@@ -49,7 +72,8 @@ m5.metric("مجموع الألواح", int(panels_total))
 f1, f2 = st.columns([2, 1])
 statuses = f1.multiselect("الحالة", STATUSES, default=STATUSES)
 query = f2.text_input("بحث (اسم / هاتف / عنوان)")
-view = df[df["الحالة"].isin(statuses)]
+view = df[df["الحالة"].isin(statuses)].copy()
+view["صورة المنظومة"] = view["صورة المنظومة"].apply(lambda x: "📷" if has_photo(x) else "—")
 if query:
     mask = view[["الاسم", "الهاتف", "العنوان"]].astype(str).apply(
         lambda col: col.str.contains(query, case=False, na=False)
@@ -78,11 +102,20 @@ d1, d2 = st.columns(2)
 d1.write(f"**الهاتف:** {r['الهاتف']}")
 d1.write(f"**العنوان:** {r['العنوان']}")
 d1.write(f"**الموقع:** {r['رابط الموقع'] or '—'}")
-d2.write(f"**المنظومة:** {r['نوع المنظومة']} — {r['حجم المنظومة (kW)']} kW — {r['عدد الألواح']} لوح")
+d2.write(f"**المنظومة:** {r['نوع المنظومة']} — {r['عدد الألواح']} لوح")
+d2.write(f"**رقم الطلب صالح حتى:** {r['صالح حتى'] or '—'} ({r['حالة الرقم']})")
 d2.write(f"**الوقت المناسب للزبون:** {r['الوقت المناسب']}")
 d2.write(f"**العرض:** {r['العرض']} | **آخر تنظيف:** {r['آخر تنظيف']}")
 if r["ملاحظات الزبون"]:
     st.write(f"**ملاحظات الزبون:** {r['ملاحظات الزبون']}")
+
+if has_photo(r["صورة المنظومة"]):
+    try:
+        photo_bytes = load_photo(str(r["ID"]))
+        if photo_bytes:
+            st.image(photo_bytes, caption="صورة المنظومة", width=420)
+    except Exception:
+        st.caption("تعذّر تحميل صورة المنظومة")
 
 phone = str(r["الهاتف"])
 if phone.startswith("0"):
