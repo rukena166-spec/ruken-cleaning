@@ -57,3 +57,7 @@ def update_request(req_id: str, status: str, appt: str, note: str) -> None:
 def get_image(req_id: str):
     img = _call({"action": "image", "id": req_id}).get("image")
     return base64.b64decode(img) if img else None
+
+
+def delete_requests(ids: list, reset_if_empty: bool = False) -> dict:
+    return _call({"action": "delete", "ids": [str(i) for i in ids], "reset_if_empty": bool(reset_if_empty)})
