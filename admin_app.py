@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 import streamlit as st
-from common import list_requests, update_request, get_image, HEADERS, STATUSES, RTL_CSS
+from common import list_requests, update_request, get_image, delete_requests, HEADERS, STATUSES, RTL_CSS
 
 st.set_page_config(page_title="لوحة طلبات التنظيف", page_icon="🛠️", layout="wide")
 st.markdown(RTL_CSS, unsafe_allow_html=True)
@@ -48,7 +48,7 @@ def number_state(row) -> str:
     return "ساري" if row["صالح حتى"] >= _today else "منتهي"
 
 
-df["حالة الرقم"] = df.apply(number_state, axis=1)
+df["حالة الرقم"] = [number_state(row) for _, row in df.iterrows()]   # يعمل أيضاً مع جدول فارغ
 
 
 @st.cache_data(ttl=600)
@@ -130,3 +130,23 @@ with st.form("update"):
         update_request(str(r["ID"]), status, appt, note)
         st.session_state["flash"] = "تم حفظ التعديلات ✅"
         st.rerun()
+
+# ---- حذف طلبات ----
+st.divider()
+with st.expander("🗑️ حذف طلبات نهائياً"):
+    st.caption("يُحذف الصف من الجدول، وتُنقل صورة المنظومة إلى سلة Google Drive (تبقى قابلة للاسترجاع نحو 30 يوماً).")
+    select_all = st.checkbox(f"تحديد كل الطلبات ({len(options)})")
+    picked = st.multiselect("أو اختر طلبات محددة", list(options), disabled=select_all)
+    chosen = list(options) if select_all else picked
+    reset_counter = st.checkbox("إن أصبح الجدول فارغاً فأعد الترقيم من CL-0001")
+    confirm_word = st.text_input('للتأكيد اكتب كلمة "حذف"')
+    if st.button(f"حذف {len(chosen)} طلب نهائياً", disabled=not chosen):
+        if confirm_word.strip() != "حذف":
+            st.error('اكتب كلمة "حذف" بالضبط للتأكيد.')
+        else:
+            res = delete_requests([options[k]["ID"] for k in chosen], reset_counter)
+            msg = f"تم حذف {res.get('deleted', 0)} طلب"
+            if res.get("serial_reset"):
+                msg += " وأُعيد الترقيم من CL-0001"
+            st.session_state["flash"] = msg + " ✅"
+            st.rerun()
